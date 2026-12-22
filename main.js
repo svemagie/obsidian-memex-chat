@@ -1223,7 +1223,7 @@ var EmbedSearch = class {
     this.contextProperties = [];
     // frontmatter keys whose links get a score boost
     this.indexed = false;
-    this.indexing = false;
+    this.building = null;
     this.app = app;
   }
   isIndexed() {
@@ -1277,7 +1277,7 @@ var EmbedSearch = class {
     if (!this.indexed)
       return;
     this.indexed = false;
-    this.buildIndex().catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
+    this.buildIndex().then(() => this.onReady?.()).catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
   }
   async health() {
     try {
@@ -1290,11 +1290,15 @@ var EmbedSearch = class {
     }
   }
   /** Waits until the daemon is reachable and its index is loaded. Throws if it never is. */
-  async buildIndex() {
-    if (this.indexing)
-      return;
-    this.indexing = true;
-    try {
+  buildIndex() {
+    if (!this.building)
+      this.building = this.waitReady().finally(() => {
+        this.building = null;
+      });
+    return this.building;
+  }
+  async waitReady() {
+    {
       const start = Date.now();
       for (; ; ) {
         const h = await this.health();
@@ -1310,8 +1314,6 @@ var EmbedSearch = class {
         this.onModelStatus?.(h ? "Warte auf MemexRagIndexer (Index l\xE4dt)\u2026" : "Warte auf MemexRagIndexer\u2026");
         await new Promise((r) => setTimeout(r, 3e3));
       }
-    } finally {
-      this.indexing = false;
     }
   }
   /** The daemon watches the vault itself; nothing to do here. */
@@ -2545,6 +2547,7 @@ var MemexChatPlugin = class extends import_obsidian6.Plugin {
     this.embedSearch = new EmbedSearch(this.app, this.settings.embeddingModel);
     this.embedSearch.excludeFolders = this.settings.embedExcludeFolders ?? [];
     this.embedSearch.contextProperties = this.settings.contextProperties ?? [];
+    this.embedSearch.onReady = () => this.notifyRelatedView();
     const modelShort = "MemexRagIndexer";
     const notice = new import_obsidian6.Notice(`Memex [${modelShort}]: verbinde\u2026`, 0);
     this.embedSearch.onModelStatus = (status) => {

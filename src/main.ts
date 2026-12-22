@@ -157,6 +157,7 @@ export default class MemexChatPlugin extends Plugin {
     this.embedSearch = new EmbedSearch(this.app, this.settings.embeddingModel);
     this.embedSearch.excludeFolders = this.settings.embedExcludeFolders ?? [];
     this.embedSearch.contextProperties = this.settings.contextProperties ?? [];
+    this.embedSearch.onReady = () => this.notifyRelatedView();
 
     const modelShort = "MemexRagIndexer";
 

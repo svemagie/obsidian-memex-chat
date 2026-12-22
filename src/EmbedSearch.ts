@@ -21,7 +21,9 @@ export class EmbedSearch {
   excludeFolders: string[] = []; // vault folder prefixes to skip
   contextProperties: string[] = []; // frontmatter keys whose links get a score boost
   private indexed = false;
-  private indexing = false;
+  private building: Promise<void> | null = null;
+  /** Called after a background reconnect, so views waiting for the index can refresh. */
+  onReady?: () => void;
   /** Kept for the callers; the daemon reports no per-note progress. */
   onProgress?: (done: number, total: number, speed: number) => void;
   onModelStatus?: (status: string) => void;
@@ -78,7 +80,9 @@ export class EmbedSearch {
   private lost(): void {
     if (!this.indexed) return;
     this.indexed = false;
-    this.buildIndex().catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
+    this.buildIndex()
+      .then(() => this.onReady?.())
+      .catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
   }
 
   private async health(): Promise<{ ready: boolean; files: number } | null> {
@@ -92,10 +96,14 @@ export class EmbedSearch {
   }
 
   /** Waits until the daemon is reachable and its index is loaded. Throws if it never is. */
-  async buildIndex(): Promise<void> {
-    if (this.indexing) return;
-    this.indexing = true;
-    try {
+  buildIndex(): Promise<void> {
+    // one wait at a time; every caller gets the same outcome
+    if (!this.building) this.building = this.waitReady().finally(() => { this.building = null; });
+    return this.building;
+  }
+
+  private async waitReady(): Promise<void> {
+    {
       const start = Date.now();
       for (;;) {
         const h = await this.health();
@@ -111,8 +119,6 @@ export class EmbedSearch {
         this.onModelStatus?.(h ? "Warte auf MemexRagIndexer (Index lädt)…" : "Warte auf MemexRagIndexer…");
         await new Promise((r) => setTimeout(r, 3000));
       }
-    } finally {
-      this.indexing = false;
     }
   }
 
