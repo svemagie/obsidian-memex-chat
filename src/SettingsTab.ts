@@ -657,8 +657,12 @@ export class MemexChatSettingsTab extends PluginSettingTab {
           .onClick(async () => {
             btn.setButtonText("Indiziere…");
             btn.setDisabled(true);
-            await this.plugin.rebuildIndex();
-            btn.setButtonText("✓ Fertig!");
+            try {
+              await this.plugin.rebuildIndex();
+              btn.setButtonText("✓ Fertig!");
+            } catch (e) {
+              btn.setButtonText("✗ " + ((e as Error).message ?? "Fehler"));
+            }
             setTimeout(() => {
               btn.setButtonText("Index neu aufbauen");
               btn.setDisabled(false);

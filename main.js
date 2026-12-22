@@ -1229,21 +1229,41 @@ var EmbedSearch = class {
   isIndexed() {
     return this.indexed;
   }
-  excluded(path) {
-    return this.excludeFolders.some((ex) => path.startsWith(ex + "/"));
+  /** Folder prefixes, NFC like the daemon paths, without trailing slash. */
+  get excludes() {
+    return this.excludeFolders.filter(Boolean).map((ex) => ex.normalize("NFC").replace(/\/+$/, ""));
+  }
+  /** requestUrl cannot be aborted; the race only stops waiting, and the timer is always cleared. */
+  async request(url, init, ms) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("MemexRagIndexer antwortet nicht")), ms);
+    });
+    try {
+      return await Promise.race([
+        (0, import_obsidian2.requestUrl)({
+          url,
+          method: init.method ?? "GET",
+          contentType: init.body ? "application/json" : void 0,
+          body: init.body ? JSON.stringify(init.body) : void 0,
+          throw: false
+        }),
+        timeout
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async post(path, body) {
-    const req = (0, import_obsidian2.requestUrl)({
-      url: DAEMON + path,
-      method: "POST",
-      contentType: "application/json",
-      body: JSON.stringify(body),
-      throw: false
-    });
-    const timeout = new Promise(
-      (_, reject) => setTimeout(() => reject(new Error("MemexRagIndexer antwortet nicht")), REQUEST_TIMEOUT_MS)
-    );
-    const res = await Promise.race([req, timeout]);
+    let res;
+    try {
+      res = await this.request(DAEMON + path, { method: "POST", body }, REQUEST_TIMEOUT_MS);
+    } catch (e) {
+      this.lost();
+      throw e;
+    }
+    if (res.status === 503)
+      this.lost();
     let json = null;
     try {
       json = res.json;
@@ -1252,9 +1272,16 @@ var EmbedSearch = class {
     }
     return { status: res.status, json };
   }
+  /** The daemon went away: report not-indexed (callers show "Index wird aufgebaut") and reconnect in the background. */
+  lost() {
+    if (!this.indexed)
+      return;
+    this.indexed = false;
+    this.buildIndex().catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
+  }
   async health() {
     try {
-      const res = await (0, import_obsidian2.requestUrl)({ url: DAEMON + "/health", throw: false });
+      const res = await this.request(DAEMON + "/health", {}, 5e3);
       if (res.status !== 200)
         return null;
       return res.json;
@@ -1291,9 +1318,14 @@ var EmbedSearch = class {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   reembedFile(_file) {
   }
+  /** Daemon paths are NFC; the vault may hold the same name in NFD. */
   toFile(path) {
-    const f = this.app.vault.getAbstractFileByPath(path);
-    return f instanceof import_obsidian2.TFile ? f : null;
+    for (const p of [path, path.normalize("NFD")]) {
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (f instanceof import_obsidian2.TFile)
+        return f;
+    }
+    return null;
   }
   /** Find notes similar to a given file, from the daemon's stored vectors (no embedding). */
   async searchSimilarToFile(file, topK = 10) {
@@ -1301,7 +1333,11 @@ var EmbedSearch = class {
       return [];
     let hits;
     try {
-      const { status, json } = await this.post("/similar", { filePath: file.path, topK: topK * 4 });
+      const { status, json } = await this.post("/similar", {
+        filePath: file.path.normalize("NFC"),
+        topK: topK * 4,
+        exclude: this.excludes
+      });
       if (status !== 200 || !json)
         return [];
       hits = json.results;
@@ -1325,10 +1361,8 @@ var EmbedSearch = class {
     const fileTags = new Set((fileMeta?.tags ?? []).map((t) => t.tag.toLowerCase()));
     const scored = [];
     for (const h of hits) {
-      if (h.filePath === file.path || this.excluded(h.filePath))
-        continue;
       const f = this.toFile(h.filePath);
-      if (!f)
+      if (!f || f.path === file.path)
         continue;
       let s = h.score;
       if (s < 0.15)
@@ -1362,12 +1396,12 @@ var EmbedSearch = class {
     if (!this.indexed)
       return [];
     try {
-      const { status, json } = await this.post("/notes", { query, topK: topK * 2 });
+      const { status, json } = await this.post("/notes", { query, topK: topK * 2, exclude: this.excludes });
       if (status !== 200 || !json)
         return [];
       const out = [];
       for (const h of json.results) {
-        if (h.score <= 0.2 || this.excluded(h.filePath))
+        if (h.score <= 0.2)
           continue;
         const f = this.toFile(h.filePath);
         if (f)
@@ -1392,6 +1426,12 @@ var HybridSearch = class {
   }
   isIndexed() {
     return this.embed.isIndexed();
+  }
+  /** Waits for the embedding side (the daemon) again, e.g. after it restarted. */
+  async buildIndex() {
+    if (!this.tfidf.isIndexed())
+      await this.tfidf.buildIndex();
+    await this.embed.buildIndex();
   }
   async search(query, topK = 8) {
     const fetchK = topK * 3;
@@ -2153,8 +2193,12 @@ var MemexChatSettingsTab = class extends import_obsidian4.PluginSettingTab {
       (btn) => btn.setButtonText("Index neu aufbauen").setCta().onClick(async () => {
         btn.setButtonText("Indiziere\u2026");
         btn.setDisabled(true);
-        await this.plugin.rebuildIndex();
-        btn.setButtonText("\u2713 Fertig!");
+        try {
+          await this.plugin.rebuildIndex();
+          btn.setButtonText("\u2713 Fertig!");
+        } catch (e) {
+          btn.setButtonText("\u2717 " + (e.message ?? "Fehler"));
+        }
         setTimeout(() => {
           btn.setButtonText("Index neu aufbauen");
           btn.setDisabled(false);
@@ -2209,7 +2253,7 @@ var RelatedNotesView = class extends import_obsidian5.ItemView {
     }
     this.renderStatus("Suche verwandte Notizen\u2026");
     const topK = this.plugin.settings.mempalaceResults ?? 5;
-    const modelShort = this.plugin.settings.embeddingModel?.split("/").pop() ?? "Embeddings";
+    const modelShort = "MemexRagIndexer";
     const mpQuery = await this.buildMpQuery(file);
     const [mpResults, nativeResults] = await Promise.all([
       useMempalace ? this.queryMempalace(mpQuery, topK, file.basename) : Promise.resolve([]),
@@ -2545,10 +2589,13 @@ var MemexChatPlugin = class extends import_obsidian6.Plugin {
           view.setStatus(`Embedding ${done}/${total}${speedStr}${eta}`);
         }
       };
-      await this.embedSearch.buildIndex();
-      this.hybridSearch = new HybridSearch(this.search, this.embedSearch);
-      this.embedSearch.onProgress = void 0;
-      this.embedSearch.onModelStatus = void 0;
+      try {
+        await this.embedSearch.buildIndex();
+        this.hybridSearch = new HybridSearch(this.search, this.embedSearch);
+      } finally {
+        this.embedSearch.onProgress = void 0;
+        this.embedSearch.onModelStatus = void 0;
+      }
     } else {
       this.search.priorityProperties = this.settings.contextProperties;
       this.search.onProgress = (done, total) => {

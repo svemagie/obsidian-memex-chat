@@ -33,30 +33,57 @@ export class EmbedSearch {
 
   isIndexed(): boolean { return this.indexed; }
 
-  private excluded(path: string): boolean {
-    return this.excludeFolders.some((ex) => path.startsWith(ex + "/"));
+  /** Folder prefixes, NFC like the daemon paths, without trailing slash. */
+  private get excludes(): string[] {
+    return this.excludeFolders.filter(Boolean).map((ex) => ex.normalize("NFC").replace(/\/+$/, ""));
+  }
+
+  /** requestUrl cannot be aborted; the race only stops waiting, and the timer is always cleared. */
+  private async request(url: string, init: { method?: string; body?: object }, ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("MemexRagIndexer antwortet nicht")), ms);
+    });
+    try {
+      return await Promise.race([
+        requestUrl({
+          url,
+          method: init.method ?? "GET",
+          contentType: init.body ? "application/json" : undefined,
+          body: init.body ? JSON.stringify(init.body) : undefined,
+          throw: false,
+        }),
+        timeout,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async post<T>(path: string, body: object): Promise<{ status: number; json: T | null }> {
-    const req = requestUrl({
-      url: DAEMON + path,
-      method: "POST",
-      contentType: "application/json",
-      body: JSON.stringify(body),
-      throw: false,
-    });
-    const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("MemexRagIndexer antwortet nicht")), REQUEST_TIMEOUT_MS)
-    );
-    const res = await Promise.race([req, timeout]);
+    let res;
+    try {
+      res = await this.request(DAEMON + path, { method: "POST", body }, REQUEST_TIMEOUT_MS);
+    } catch (e) {
+      this.lost(); // unreachable or hanging
+      throw e;
+    }
+    if (res.status === 503) this.lost(); // the daemon restarted and is loading its index
     let json: T | null = null;
     try { json = res.json as T; } catch { json = null; }
     return { status: res.status, json };
   }
 
+  /** The daemon went away: report not-indexed (callers show "Index wird aufgebaut") and reconnect in the background. */
+  private lost(): void {
+    if (!this.indexed) return;
+    this.indexed = false;
+    this.buildIndex().catch((e) => console.warn("[Memex] MemexRagIndexer weiter nicht bereit:", e));
+  }
+
   private async health(): Promise<{ ready: boolean; files: number } | null> {
     try {
-      const res = await requestUrl({ url: DAEMON + "/health", throw: false });
+      const res = await this.request(DAEMON + "/health", {}, 5000);
       if (res.status !== 200) return null;
       return res.json as { ready: boolean; files: number };
     } catch {
@@ -93,9 +120,13 @@ export class EmbedSearch {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   reembedFile(_file: TFile): void {}
 
+  /** Daemon paths are NFC; the vault may hold the same name in NFD. */
   private toFile(path: string): TFile | null {
-    const f = this.app.vault.getAbstractFileByPath(path);
-    return f instanceof TFile ? f : null;
+    for (const p of [path, path.normalize("NFD")]) {
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (f instanceof TFile) return f;
+    }
+    return null;
   }
 
   /** Find notes similar to a given file, from the daemon's stored vectors (no embedding). */
@@ -103,7 +134,9 @@ export class EmbedSearch {
     if (!this.indexed) return [];
     let hits: NoteHit[];
     try {
-      const { status, json } = await this.post<{ results: NoteHit[] }>("/similar", { filePath: file.path, topK: topK * 4 });
+      const { status, json } = await this.post<{ results: NoteHit[] }>("/similar", {
+        filePath: file.path.normalize("NFC"), topK: topK * 4, exclude: this.excludes,
+      });
       if (status !== 200 || !json) return []; // 404: not indexed yet, the daemon picks it up shortly
       hits = json.results;
     } catch (e) {
@@ -130,9 +163,8 @@ export class EmbedSearch {
 
     const scored: Array<{ file: TFile; score: number }> = [];
     for (const h of hits) {
-      if (h.filePath === file.path || this.excluded(h.filePath)) continue;
       const f = this.toFile(h.filePath);
-      if (!f) continue;
+      if (!f || f.path === file.path) continue;
       let s = h.score;
       if (s < 0.15) continue; // broader pre-filter to allow boosted notes through
 
@@ -158,11 +190,11 @@ export class EmbedSearch {
   async search(query: string, topK = 8): Promise<SearchResult[]> {
     if (!this.indexed) return [];
     try {
-      const { status, json } = await this.post<{ results: NoteHit[] }>("/notes", { query, topK: topK * 2 });
+      const { status, json } = await this.post<{ results: NoteHit[] }>("/notes", { query, topK: topK * 2, exclude: this.excludes });
       if (status !== 200 || !json) return [];
       const out: SearchResult[] = [];
       for (const h of json.results) {
-        if (h.score <= 0.2 || this.excluded(h.filePath)) continue;
+        if (h.score <= 0.2) continue;
         const f = this.toFile(h.filePath);
         if (f) out.push({ file: f, score: h.score, excerpt: "", title: f.basename });
         if (out.length >= topK) break;

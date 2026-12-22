@@ -216,10 +216,13 @@ export default class MemexChatPlugin extends Plugin {
           view.setStatus(`Embedding ${done}/${total}${speedStr}${eta}`);
         }
       };
-      await this.embedSearch.buildIndex();
-      this.hybridSearch = new HybridSearch(this.search, this.embedSearch);
-      this.embedSearch.onProgress = undefined;
-      this.embedSearch.onModelStatus = undefined;
+      try {
+        await this.embedSearch.buildIndex();
+        this.hybridSearch = new HybridSearch(this.search, this.embedSearch);
+      } finally {
+        this.embedSearch.onProgress = undefined;
+        this.embedSearch.onModelStatus = undefined;
+      }
     } else {
       // Rebuild TF-IDF index
       this.search.priorityProperties = this.settings.contextProperties;
