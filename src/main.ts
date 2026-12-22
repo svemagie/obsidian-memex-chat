@@ -158,10 +158,10 @@ export default class MemexChatPlugin extends Plugin {
     this.embedSearch.excludeFolders = this.settings.embedExcludeFolders ?? [];
     this.embedSearch.contextProperties = this.settings.contextProperties ?? [];
 
-    const modelShort = this.settings.embeddingModel.split("/").pop() ?? this.settings.embeddingModel;
+    const modelShort = "MemexRagIndexer";
 
     // Persistent notice updated during background indexing
-    const notice = new Notice(`Memex [${modelShort}]: Embedding wird vorbereitet…`, 0);
+    const notice = new Notice(`Memex [${modelShort}]: verbinde…`, 0);
 
     this.embedSearch.onModelStatus = (status) => {
       notice.setMessage(`Memex [${modelShort}]: ${status}`);
@@ -180,12 +180,12 @@ export default class MemexChatPlugin extends Plugin {
     this.waitForSyncIdle(notice).then(() => this.embedSearch?.buildIndex())
       .then(() => {
         if (this.embedSearch) this.hybridSearch = new HybridSearch(this.search, this.embedSearch);
-        notice.setMessage(`✓ Memex [${modelShort}]: ${this.app.vault.getMarkdownFiles().length} Notizen eingebettet`);
+        notice.setMessage(`✓ Memex [${modelShort}]: semantische Suche bereit`);
         setTimeout(() => notice.hide(), 4000);
         this.notifyRelatedView();
       })
       .catch((e) => {
-        notice.setMessage(`✗ Memex Embedding: ${(e as Error).message}`);
+        notice.setMessage(`✗ Memex: ${(e as Error).message}, Suche nur mit TF-IDF`);
         setTimeout(() => notice.hide(), 6000);
         console.error(e);
       })
