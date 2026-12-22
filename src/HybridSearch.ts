@@ -18,6 +18,12 @@ export class HybridSearch {
     return this.embed.isIndexed();
   }
 
+  /** Waits for the embedding side (the daemon) again, e.g. after it restarted. */
+  async buildIndex(): Promise<void> {
+    if (!this.tfidf.isIndexed()) await this.tfidf.buildIndex();
+    await this.embed.buildIndex();
+  }
+
   async search(query: string, topK = 8): Promise<SearchResult[]> {
     const fetchK = topK * 3;
     const [tfidfResults, embedResults] = await Promise.all([

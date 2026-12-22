@@ -1,6 +1,5 @@
 import { App, ButtonComponent, DropdownComponent, Notice, PluginSettingTab, Setting } from "obsidian";
 import type MemexChatPlugin from "./main";
-import { EMBEDDING_MODELS } from "./EmbedSearch";
 
 export interface PromptButton {
   label: string;
@@ -254,13 +253,13 @@ export class MemexChatSettingsTab extends PluginSettingTab {
     // --- Semantic Search ---
     containerEl.createEl("h3", { text: "Semantische Suche (Embeddings)" });
     containerEl.createEl("p", {
-      text: "Ersetzt TF-IDF durch ein lokales KI-Modell (Transformers.js). Das Modell wird beim ersten Einsatz von HuggingFace heruntergeladen und dann lokal gecacht. WASM-Laufzeit wird einmalig vom CDN geladen.",
+      text: "Ergänzt TF-IDF um semantische Suche. Die Embeddings kommen vom MemexRagIndexer (Hintergrunddienst mit Ollama, Modell aus dem Plugin „Large Language Models“); dieses Plugin rechnet selbst nichts. Läuft der Dienst nicht, sucht Memex nur mit TF-IDF.",
       cls: "setting-item-description",
     });
 
     new Setting(containerEl)
       .setName("Semantische Suche aktivieren")
-      .setDesc("Nutzt lokale Embeddings für kontextbasierte Ähnlichkeitssuche statt TF-IDF")
+      .setDesc("Nutzt die Embeddings des MemexRagIndexer für die Suche und verwandte Notizen")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.useEmbeddings).onChange(async (value) => {
           this.plugin.settings.useEmbeddings = value;
@@ -269,22 +268,10 @@ export class MemexChatSettingsTab extends PluginSettingTab {
         })
       );
 
-    new Setting(containerEl)
-      .setName("Embedding-Modell")
-      .setDesc("Welches Modell für die semantische Suche verwenden? Kleiner = schneller, größer = besser.")
-      .addDropdown((drop) => {
-        for (const m of EMBEDDING_MODELS) drop.addOption(m.id, m.name);
-        drop.setValue(this.plugin.settings.embeddingModel).onChange(async (value) => {
-          this.plugin.settings.embeddingModel = value;
-          await this.plugin.saveSettings();
-          await this.plugin.initEmbedSearch();
-        });
-      });
-
     // Exclude folders from embedding
     const exclSetting = new Setting(containerEl)
       .setName("Ordner ausschließen")
-      .setDesc("Diese Ordner werden beim Embedding übersprungen. Nach Änderung Index neu aufbauen.");
+      .setDesc("Diese Ordner erscheinen nicht in den semantischen Treffern und verwandten Notizen.");
     exclSetting.settingEl.style.flexWrap = "wrap";
     exclSetting.settingEl.style.alignItems = "flex-start";
 
@@ -670,8 +657,12 @@ export class MemexChatSettingsTab extends PluginSettingTab {
           .onClick(async () => {
             btn.setButtonText("Indiziere…");
             btn.setDisabled(true);
-            await this.plugin.rebuildIndex();
-            btn.setButtonText("✓ Fertig!");
+            try {
+              await this.plugin.rebuildIndex();
+              btn.setButtonText("✓ Fertig!");
+            } catch (e) {
+              btn.setButtonText("✗ " + ((e as Error).message ?? "Fehler"));
+            }
             setTimeout(() => {
               btn.setButtonText("Index neu aufbauen");
               btn.setDisabled(false);

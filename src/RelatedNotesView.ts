@@ -54,7 +54,7 @@ export class RelatedNotesView extends ItemView {
     this.renderStatus("Suche verwandte Notizen…");
 
     const topK = this.plugin.settings.mempalaceResults ?? 5;
-    const modelShort = this.plugin.settings.embeddingModel?.split("/").pop() ?? "Embeddings";
+    const modelShort = "MemexRagIndexer";
 
     // Build a richer query from note content (title + stripped body excerpt)
     const mpQuery = await this.buildMpQuery(file);
